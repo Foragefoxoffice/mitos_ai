@@ -56,100 +56,12 @@ const runWithConcurrency = async (items, limit, worker) => {
 // the DB. Resolved fresh inside runTranslationBatch (once per batch call,
 // not per question) instead — also means an admin editing a language's
 // name takes effect on the next batch run with no server restart needed.
-const createTranslationBatchJob = ({ jobType, fetchQuestionBatch, source, languageId }) => {
-  // Translates ONE question's fields and upserts the result. Never
-  // advances job.cursor or currentBatchProcessed directly — same reason
-  // as createDictionaryBatchJob.js: under concurrency, questions finish
-  // out of order, so only the caller (after seeing every outcome) can
-  // safely decide how far the cursor may move.
-  const processQuestion = async (question, jobId, language) => {
-    try {
-      const result = await translateQuestion({
-        language,
-        fields: {
-          question: question.question,
-          optionA: question.optionA,
-          optionB: question.optionB,
-          optionC: question.optionC,
-          optionD: question.optionD,
-          hint: question.hint,
-        },
-      });
-
-      if (result.attempts > 1) {
-        logger.info(`[createTranslationBatchJob:${jobType}] question ${question.id}: passed math validation on attempt ${result.attempts}`);
-      }
-
-      // Not a defect — just flags questions the current reference data
-      // (past-paper extraction only, NCERT not yet processed) doesn't
-      // cover, so they only got the always-on fixed templates, not
-      // syllabus-term grounding. Grep for this line to audit coverage.
-      if (result.matchedTermCount === 0) {
-        logger.info(
-          `[createTranslationBatchJob:${jobType}] question ${question.id}: 0 terminology matches (fixed templates only)`
-        );
-      }
-
-      await prisma.ai_question_translation.upsert({
-        where: { questionId_languageId_source: { questionId: question.id, languageId: language.id, source } },
-        update: {
-          question: result.question,
-          optionA: result.optionA,
-          optionB: result.optionB,
-          optionC: result.optionC,
-          optionD: result.optionD,
-          hint: result.hint,
-          status: "completed",
-          failureReason: null,
-          generatedByProvider: result.provider,
-          generatedByModel: result.model,
-          sourceHash: result.sourceHash,
-          promptVersion: PROMPT_VERSION,
-        },
-        create: {
-          questionId: question.id,
-          languageId: language.id,
-          source,
-          question: result.question,
-          optionA: result.optionA,
-          optionB: result.optionB,
-          optionC: result.optionC,
-          optionD: result.optionD,
-          hint: result.hint,
-          status: "completed",
-          generatedByProvider: result.provider,
-          generatedByModel: result.model,
-          sourceHash: result.sourceHash,
-          promptVersion: PROMPT_VERSION,
-        },
-      });
-
-      await prisma.ai_job.update({
-        where: { id: jobId },
-        data: { totalCreated: { increment: 1 }, lastRunAt: new Date() },
-      });
-
-      return { question, failed: false };
-    } catch (error) {
-      logger.warn(`[createTranslationBatchJob:${jobType}] translation failed for question ${question.id}: ${error.message}`);
-
-      await prisma.ai_question_translation
-        .upsert({
-          where: { questionId_languageId_source: { questionId: question.id, languageId: language.id, source } },
-          update: { status: "failed", failureReason: error.message },
-          create: { questionId: question.id, languageId: language.id, source, status: "failed", failureReason: error.message },
-        })
-        .catch(() => {});
-
-      await prisma.ai_job.update({
-        where: { id: jobId },
-        data: { totalFailed: { increment: 1 }, lastRunAt: new Date() },
-      });
-
-      return { question, failed: true, nonBlocking: !!error.nonBlocking };
-    }
-  };
-
+// Generic core (2026-09-26, split out when AI Dictionary term translation
+// needed the same cursor/batch/concurrency machinery): `processItem(item,
+// language)` translates+saves ONE item and returns {failed, nonBlocking};
+// this core owns the ai_job row, counters and cursor. Items only need a
+// numeric, ascending `id` (the cursor).
+const createGenericTranslationJob = ({ jobType, languageId, fetchBatch, processItem, itemNoun }) => {
   // Runs ONE batch and stops. Resumable via job.cursor — same guarantee as
   // createDictionaryBatchJob.js: a failed question halts cursor
   // advancement right there (its own row is still saved as "failed" for
@@ -173,7 +85,7 @@ const createTranslationBatchJob = ({ jobType, fetchQuestionBatch, source, langua
     }
 
     const effectiveBatchSize = batchSize || job.batchSize;
-    const questions = await fetchQuestionBatch({ afterId: job.cursor, limit: effectiveBatchSize });
+    const questions = await fetchBatch({ afterId: job.cursor, limit: effectiveBatchSize });
 
     if (questions.length === 0) {
       const idleJob = await prisma.ai_job.update({
@@ -189,15 +101,22 @@ const createTranslationBatchJob = ({ jobType, fetchQuestionBatch, source, langua
       data: {
         currentBatchTotal: questions.length,
         currentBatchProcessed: 0,
-        currentActivity: `Translating ${questions.length} question${questions.length === 1 ? "" : "s"} to ${language.name} (${lanes} at a time)…`,
+        currentActivity: `Translating ${questions.length} ${itemNoun}${questions.length === 1 ? "" : "s"} to ${language.name} (${lanes} at a time)…`,
       },
     });
 
     const results = await runWithConcurrency(questions, lanes, async (question) => {
       await sleep(AI_CALL_DELAY_MS);
-      const result = await processQuestion(question, job.id, language);
-      await prisma.ai_job.update({ where: { id: job.id }, data: { currentBatchProcessed: { increment: 1 } } }).catch(() => {});
-      return result;
+      const outcome = await processItem(question, language);
+      await prisma.ai_job.update({
+        where: { id: job.id },
+        data: {
+          ...(outcome.failed ? { totalFailed: { increment: 1 } } : { totalCreated: { increment: 1 } }),
+          currentBatchProcessed: { increment: 1 },
+          lastRunAt: new Date(),
+        },
+      }).catch(() => {});
+      return { question, ...outcome };
     });
 
     let cursorAdvanceTo = job.cursor;
@@ -259,4 +178,88 @@ const createTranslationBatchJob = ({ jobType, fetchQuestionBatch, source, langua
   };
 };
 
-module.exports = { createTranslationBatchJob, PROMPT_VERSION };
+// Question-specific wrapper — the original public shape, used by the
+// practice/test_series runners.
+const createTranslationBatchJob = ({ jobType, fetchQuestionBatch, source, languageId }) => {
+  const processQuestion = async (question, language) => {
+    try {
+      const result = await translateQuestion({
+        language,
+        fields: {
+          question: question.question,
+          optionA: question.optionA,
+          optionB: question.optionB,
+          optionC: question.optionC,
+          optionD: question.optionD,
+          hint: question.hint,
+        },
+      });
+
+      if (result.attempts > 1) {
+        logger.info(`[createTranslationBatchJob:${jobType}] question ${question.id}: passed math validation on attempt ${result.attempts}`);
+      }
+
+      // Not a defect — just flags questions the current reference data
+      // (past-paper extraction only, NCERT not yet processed) doesn't
+      // cover, so they only got the always-on fixed templates, not
+      // syllabus-term grounding. Grep for this line to audit coverage.
+      if (result.matchedTermCount === 0) {
+        logger.info(
+          `[createTranslationBatchJob:${jobType}] question ${question.id}: 0 terminology matches (fixed templates only)`
+        );
+      }
+
+      await prisma.ai_question_translation.upsert({
+        where: { questionId_languageId_source: { questionId: question.id, languageId: language.id, source } },
+        update: {
+          question: result.question,
+          optionA: result.optionA,
+          optionB: result.optionB,
+          optionC: result.optionC,
+          optionD: result.optionD,
+          hint: result.hint,
+          status: "completed",
+          failureReason: null,
+          generatedByProvider: result.provider,
+          generatedByModel: result.model,
+          sourceHash: result.sourceHash,
+          promptVersion: PROMPT_VERSION,
+        },
+        create: {
+          questionId: question.id,
+          languageId: language.id,
+          source,
+          question: result.question,
+          optionA: result.optionA,
+          optionB: result.optionB,
+          optionC: result.optionC,
+          optionD: result.optionD,
+          hint: result.hint,
+          status: "completed",
+          generatedByProvider: result.provider,
+          generatedByModel: result.model,
+          sourceHash: result.sourceHash,
+          promptVersion: PROMPT_VERSION,
+        },
+      });
+
+      return { failed: false };
+    } catch (error) {
+      logger.warn(`[createTranslationBatchJob:${jobType}] translation failed for question ${question.id}: ${error.message}`);
+
+      await prisma.ai_question_translation
+        .upsert({
+          where: { questionId_languageId_source: { questionId: question.id, languageId: language.id, source } },
+          update: { status: "failed", failureReason: error.message },
+          create: { questionId: question.id, languageId: language.id, source, status: "failed", failureReason: error.message },
+        })
+        .catch(() => {});
+
+      return { failed: true, nonBlocking: !!error.nonBlocking };
+    }
+  };
+
+  return createGenericTranslationJob({ jobType, languageId, fetchBatch: fetchQuestionBatch, processItem: processQuestion, itemNoun: "question" });
+};
+
+module.exports = { createTranslationBatchJob, createGenericTranslationJob, PROMPT_VERSION };

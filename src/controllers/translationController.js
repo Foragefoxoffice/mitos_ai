@@ -1,20 +1,24 @@
 const prisma = require("../utils/prismaClient");
 const practiceRunner = require("../jobs/translationBatchRunner");
 const testSeriesRunner = require("../jobs/testSeriesTranslationBatchRunner");
+const dictionaryRunner = require("../jobs/dictionaryTranslationBatchRunner");
 
 // Mirrors dictionaryController.js/testSeriesDictionaryController.js's
 // split, but as one controller with a `source` selector rather than two
 // separate files — the two runners are genuinely near-identical (same
 // job factory, different fetch function/source tag), so a switch here is
 // less duplication than two whole controller files.
-const runnerFor = (source) => (source === "test_series" ? testSeriesRunner : practiceRunner);
+// "dictionary" = AI Dictionary term translation (2026-09-26) — same job
+// machinery, different content (ai_dictionary -> ai_dictionary_translation).
+const RUNNERS = { practice: practiceRunner, test_series: testSeriesRunner, dictionary: dictionaryRunner };
+const runnerFor = (source) => RUNNERS[source] || practiceRunner;
 
 // Hard server-side ceiling, same rationale as dictionaryController.js's
 // MAX_BATCH_SIZE — independent of whatever the admin UI requests.
 const MAX_BATCH_SIZE = Number(process.env.TRANSLATION_MAX_BATCH_SIZE) || 20;
 
 const runBatch = (req, res) => {
-  const source = req.body?.source === "test_series" ? "test_series" : "practice";
+  const source = RUNNERS[req.body?.source] ? req.body.source : "practice";
   const requested = Number(req.body?.batchSize) || 5;
   const batchSize = Math.min(requested, MAX_BATCH_SIZE);
 
@@ -32,14 +36,16 @@ const runBatch = (req, res) => {
 // Dictionary's two separate pages, but this pipeline's progress endpoint
 // is cheap enough (two ai_job reads) to just return both in one call.
 const getProgress = async (req, res) => {
-  const [practiceJob, testSeriesJob] = await Promise.all([
+  const [practiceJob, testSeriesJob, dictionaryJob] = await Promise.all([
     prisma.ai_job.findUnique({ where: { type: practiceRunner.JOB_TYPE } }),
     prisma.ai_job.findUnique({ where: { type: testSeriesRunner.JOB_TYPE } }),
+    prisma.ai_job.findUnique({ where: { type: dictionaryRunner.JOB_TYPE } }),
   ]);
 
   res.json({
     practice: { job: practiceJob, isProcessing: practiceRunner.getIsRunning() },
     test_series: { job: testSeriesJob, isProcessing: testSeriesRunner.getIsRunning() },
+    dictionary: { job: dictionaryJob, isProcessing: dictionaryRunner.getIsRunning() },
   });
 };
 

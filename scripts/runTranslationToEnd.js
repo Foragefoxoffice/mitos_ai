@@ -7,11 +7,12 @@
 //
 // Usage: node scripts/runTranslationToEnd.js practice
 //        node scripts/runTranslationToEnd.js test_series
+//        node scripts/runTranslationToEnd.js dictionary   (AI Dictionary terms)
 require("dotenv").config();
 
 const BASE_URL = process.env.AI_SERVICE_URL || "http://localhost:4001";
 const KEY = process.env.INTERNAL_SERVICE_KEY;
-const SOURCE = process.argv[2] === "test_series" ? "test_series" : "practice";
+const SOURCE = ["practice", "test_series", "dictionary"].includes(process.argv[2]) ? process.argv[2] : "practice";
 const BATCH_SIZE = Number(process.env.TRANSLATION_DRIVER_BATCH_SIZE) || 30;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

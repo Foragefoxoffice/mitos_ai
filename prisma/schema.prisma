@@ -89,6 +89,7 @@ model ai_dictionary_mapping {
   createdAt    DateTime @default(now())
 
   dictionary   ai_dictionary @relation(fields: [dictionaryId], references: [id], onDelete: Cascade)
+  translations ai_dictionary_mapping_translation[]
 
   @@unique([dictionaryId, questionId, source])
   @@index([questionId])
@@ -197,6 +198,7 @@ model ai_language {
 
   questionTranslations   ai_question_translation[]
   dictionaryTranslations ai_dictionary_translation[]
+  mappingTranslations    ai_dictionary_mapping_translation[]
 }
 
 model ai_question_translation {
@@ -293,4 +295,39 @@ model salesrule {
   text      String   @db.VarChar(500)
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
+}
+
+// Where a question<->keyword link (ai_dictionary_mapping) appears in that
+// question's TRANSLATED text (2026-09-26) — the in-text highlight needs the
+// exact words the translated question actually uses, which often isn't the
+// dictionary's own translated term: an inflected form ("अणुओं" for
+// "अणु"), a spelling variant ("पारितन्त्र"/"पारितंत्र"), or a synonym.
+model ai_dictionary_mapping_translation {
+  id          Int    @id @default(autoincrement())
+  mappingId   Int
+  languageId  Int
+
+  // Exact substring of one visible text run of the translated question/
+  // options/hint (never inside an HTML tag or a math span). NULL = the
+  // keyword isn't in the translated text (or not found yet — see
+  // matchMethod).
+  surfaceText String? @db.VarChar(255)
+
+  // "exact" | "normalized" | "inflected" | "english" (step 1, no AI) |
+  // "ai" (step 2 found it) | "unmatched" (step 1 miss, awaiting step 2) |
+  // "absent" (step 2 confirmed it's not in the translated text).
+  matchMethod String  @db.VarChar(20)
+
+  // SHA-256 of the translated question fields this was computed against —
+  // a re-translated question gets its mappings recomputed.
+  questionHash String @db.VarChar(64)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  mapping  ai_dictionary_mapping @relation(fields: [mappingId], references: [id], onDelete: Cascade)
+  language ai_language           @relation(fields: [languageId], references: [id])
+
+  @@unique([mappingId, languageId])
+  @@index([languageId, matchMethod])
 }

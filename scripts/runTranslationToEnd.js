@@ -62,7 +62,7 @@ const getState = async () => (await call("GET", "/internal/ai/translation/progre
       }
 
       const { job } = state;
-      log(`cursor ${before.job.cursor} -> ${job.cursor} | totalProcessed=${job.totalProcessed} totalFailed=${job.totalFailed} status=${job.status}`);
+      log(`cursor ${before.job?.cursor ?? 0} -> ${job.cursor} | totalProcessed=${job.totalProcessed} totalFailed=${job.totalFailed} status=${job.status}`);
 
       // "idle" is only set when a batch found no questions past the cursor.
       if (job.status === "idle") {
@@ -71,7 +71,8 @@ const getState = async () => (await call("GET", "/internal/ai/translation/progre
       }
       // Cursor stuck = transient failure on the first question of the
       // batch (network/provider) — back off before retrying it.
-      if (job.cursor === before.job.cursor) {
+      // before.job is null on a brand-new job's very first batch.
+      if (job.cursor === (before.job?.cursor ?? 0)) {
         log(`cursor did not move (lastError: ${job.lastError}) — backing off 60s`);
         await sleep(60000);
       }

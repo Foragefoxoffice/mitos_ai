@@ -22,6 +22,9 @@ const call = async (method, path, body) => {
     method,
     headers: { "content-type": "application/json", "x-internal-key": KEY },
     body: body ? JSON.stringify(body) : undefined,
+    // Without this a request in flight when the Mac sleeps can hang forever
+    // (seen 2026-09-26: test_series driver froze 3h after a sleep).
+    signal: AbortSignal.timeout(30000),
   });
   return { status: res.status, body: await res.json() };
 };

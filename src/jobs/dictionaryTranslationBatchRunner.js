@@ -10,14 +10,35 @@ const JOB_TYPE = "dictionaryTranslation:hi";
 // PROMPT_VERSION for questions.
 const PROMPT_VERSION = 1;
 
-// Only English entries that actually have content — "failed"/"pending"
-// ones have nothing to translate yet.
-const fetchDictionaryBatch = ({ afterId, limit }) =>
-  prisma.ai_dictionary.findMany({
-    where: { id: { gt: afterId }, status: "completed" },
-    orderBy: { id: "asc" },
-    take: limit,
-  });
+// Most-used keywords first (2026-10-09, limited credit): always the
+// untranslated entries linked to the most questions, so every dollar
+// covers the most in-text highlights and the run can stop anywhere —
+// 2,656 keywords alone cover 60% of all question links. `afterId` is
+// ignored: "not yet translated" is the progress marker, so the job
+// cursor is informational only. Skips rows that already failed math
+// validation 3× (retrying would fail again; students get English).
+// Only English entries that actually have content are candidates.
+const fetchDictionaryBatch = async ({ limit }) => {
+  const ranked = await prisma.$queryRaw`
+    SELECT d.id
+    FROM ai_dictionary d
+    LEFT JOIN ai_dictionary_mapping m ON m.dictionaryId = d.id
+    WHERE d.status = 'completed'
+      AND NOT EXISTS (
+        SELECT 1 FROM ai_dictionary_translation t
+        WHERE t.dictionaryId = d.id AND t.languageId = 1
+          AND (t.status = 'completed' OR t.failureReason LIKE 'math validation%')
+      )
+    GROUP BY d.id
+    ORDER BY COUNT(m.id) DESC, d.id ASC
+    LIMIT ${limit}`;
+  if (ranked.length === 0) return [];
+
+  const ids = ranked.map((r) => r.id);
+  const entries = await prisma.ai_dictionary.findMany({ where: { id: { in: ids } } });
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  return ids.map((id) => byId.get(id)).filter(Boolean);
+};
 
 const processEntry = async (entry, language) => {
   const where = { dictionaryId_languageId: { dictionaryId: entry.id, languageId: language.id } };

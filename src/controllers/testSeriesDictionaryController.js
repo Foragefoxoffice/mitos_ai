@@ -1,4 +1,5 @@
 const prisma = require("../utils/prismaClient");
+const dictionaryRead = require("../services/dictionaryReadService");
 const {
   startDictionaryBatch,
   getIsRunning,
@@ -59,12 +60,8 @@ const getTermsForQuestion = async (req, res) => {
     return res.status(400).json({ message: "Invalid questionId" });
   }
 
-  const mappings = await prisma.ai_dictionary_mapping.findMany({
-    where: { questionId, source: "test_series", dictionary: { status: "completed" } },
-    select: { dictionary: { select: { id: true, term: true } } },
-  });
-
-  res.json({ questionId, terms: mappings.map((m) => m.dictionary) });
+  const terms = await dictionaryRead.getTermsForQuestion({ questionId, source: "test_series", lang: req.query.lang });
+  res.json({ questionId, terms });
 };
 
 module.exports = { runBatch, getProgress, startAuto, stopAuto, getTermsForQuestion };

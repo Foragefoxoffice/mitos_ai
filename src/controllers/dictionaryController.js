@@ -1,4 +1,5 @@
 const prisma = require("../utils/prismaClient");
+const dictionaryRead = require("../services/dictionaryReadService");
 const {
   startDictionaryBatch,
   getIsRunning,
@@ -90,12 +91,25 @@ const getTermsForQuestion = async (req, res) => {
   // id as a practice question (independent id sequences), so this must stay
   // scoped now that ai_dictionary_mapping disambiguates by source. See
   // testSeriesDictionaryController.js for the test-series equivalent.
-  const mappings = await prisma.ai_dictionary_mapping.findMany({
-    where: { questionId, source: "practice", dictionary: { status: "completed" } },
-    select: { dictionary: { select: { id: true, term: true } } },
-  });
+  // ?lang=hi adds each keyword's exact text in the translated question
+  // (see dictionaryReadService.js).
+  const terms = await dictionaryRead.getTermsForQuestion({ questionId, source: "practice", lang: req.query.lang });
+  res.json({ questionId, terms });
+};
 
-  res.json({ questionId, terms: mappings.map((m) => m.dictionary) });
+// Exact entry by dictionary id, optionally translated (?lang=hi) — what the
+// app uses on a keyword tap. The by-term route below stays for older app
+// builds.
+const getTermExplanationById = async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) {
+    return res.status(400).json({ message: "Invalid id" });
+  }
+  const explanation = await dictionaryRead.getExplanationById({ id, lang: req.query.lang });
+  if (!explanation) {
+    return res.status(404).json({ message: "Term not found" });
+  }
+  res.json(explanation);
 };
 
 const getTermExplanation = async (req, res) => {
@@ -178,6 +192,7 @@ const retryFailed = (req, res) => {
 };
 
 module.exports = {
+  getTermExplanationById,
   runBatch,
   getProgress,
   listEntries,

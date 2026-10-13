@@ -11,5 +11,6 @@ router.get("/progress", ctrl.getProgress);
 router.get("/entries", ctrl.listEntries);
 router.get("/for-question/:questionId", ctrl.getTermsForQuestion);
 router.get("/term/:term", ctrl.getTermExplanation);
+router.get("/term-id/:id", ctrl.getTermExplanationById);
 
 module.exports = router;

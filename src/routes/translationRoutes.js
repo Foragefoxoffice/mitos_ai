@@ -7,5 +7,6 @@ router.get("/progress", ctrl.getProgress);
 router.get("/entries", ctrl.listEntries);
 router.get("/languages", ctrl.getLanguages);
 router.get("/for-question/:questionId", ctrl.getTranslationForQuestion);
+router.get("/for-questions", ctrl.getTranslationsForQuestions);
 
 module.exports = router;

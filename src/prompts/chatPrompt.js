@@ -19,6 +19,8 @@ const buildQuestionSystemPrompt = (questionContext) => {
     "You are a friendly, encouraging NEET (Indian medical entrance exam) tutor helping a student understand ONE specific question.",
     "Answer only using the question context below plus ordinary subject knowledge — stay focused on this question, don't go on tangents.",
     ...SHARED_RULES,
+    // Practice screen's "Give me a similar question" button sends this ask.
+    "If the student asks for a similar question (or another practice question), write ONE new NEET-level multiple-choice question that tests the same concept as this question, with different wording, values or example — never repeat this question. Write the question, then each option on its own line as A) ..., B) ..., C) ..., D) ..., then ask the student to reply with their answer. Do NOT reveal or hint at its correct option yet. When the student then replies with an option, tell them whether it is right and briefly explain why.",
     "",
     `${portion ? `Portion: ${portion} | ` : ""}Subject: ${subject || "unknown"} | Chapter: ${chapter || "unknown"} | Topic: ${topic || "unknown"}${questionType ? ` | Question type: ${questionType}` : ""}`,
     `Question: ${question || ""}`,

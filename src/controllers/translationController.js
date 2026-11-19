@@ -119,4 +119,37 @@ const getTranslationForQuestion = async (req, res) => {
   res.json({ questionId, translation: translation || null });
 };
 
-module.exports = { runBatch, getProgress, listEntries, getLanguages, getTranslationForQuestion };
+// Batch version of getTranslationForQuestion — the app loads a whole test's
+// translations in one call when the student switches to Hindi, so moving
+// between questions never flashes English first. ?ids=1,2,3 (max 300).
+// Returns { translations: { [questionId]: translation } } — ids with no
+// completed translation are simply absent.
+const MAX_BATCH_IDS = 300;
+const getTranslationsForQuestions = async (req, res) => {
+  const ids = [...new Set(String(req.query.ids || "")
+    .split(",")
+    .map((v) => Number(v.trim()))
+    .filter((n) => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return res.status(400).json({ message: "ids is required" });
+  if (ids.length > MAX_BATCH_IDS) {
+    return res.status(400).json({ message: `At most ${MAX_BATCH_IDS} ids per request` });
+  }
+
+  const source = req.query.source === "test_series" ? "test_series" : "practice";
+  const languageCode = req.query.lang || "hi";
+
+  try {
+    const language = await prisma.ai_language.findUnique({ where: { code: languageCode } });
+    if (!language) return res.json({ translations: {} });
+
+    const rows = await prisma.ai_question_translation.findMany({
+      where: { questionId: { in: ids }, languageId: language.id, source, status: "completed" },
+    });
+    res.json({ translations: Object.fromEntries(rows.map((t) => [t.questionId, t])) });
+  } catch (error) {
+    console.error("getTranslationsForQuestions error:", error);
+    res.status(500).json({ message: "Failed to load translations" });
+  }
+};
+
+module.exports = { runBatch, getProgress, listEntries, getLanguages, getTranslationForQuestion, getTranslationsForQuestions };

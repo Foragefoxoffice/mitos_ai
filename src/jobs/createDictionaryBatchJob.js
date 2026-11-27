@@ -97,8 +97,6 @@ const createDictionaryBatchJob = ({ jobType, fetchQuestionBatch, mappingSource }
     let failed = 0;
 
     for (const term of terms) {
-      await sleep(AI_CALL_DELAY_MS);
-
       let dictEntry = await prisma.ai_dictionary.findUnique({ where: { term_subject: { term, subject } } });
 
       // A term with no entry needs generating. A term stuck in "failed"
@@ -109,6 +107,10 @@ const createDictionaryBatchJob = ({ jobType, fetchQuestionBatch, mappingSource }
       const needsGeneration = !dictEntry || (dictEntry.status === "failed" && !dictEntry.manuallyEdited);
 
       if (needsGeneration) {
+        // Throttle only before a real provider call (2026-11-23). It used to
+        // sleep before EVERY term, including the ~95% that already exist —
+        // which made a 30-question batch take ~4 min for almost no AI work.
+        await sleep(AI_CALL_DELAY_MS);
         try {
           const generated = await generateDictionaryEntry(term, subject);
           dictEntry = await prisma.ai_dictionary.upsert({
@@ -140,10 +142,6 @@ const createDictionaryBatchJob = ({ jobType, fetchQuestionBatch, mappingSource }
             },
           });
           created++;
-          await prisma.ai_job.update({
-            where: { id: jobId },
-            data: { totalCreated: { increment: 1 }, lastRunAt: new Date() },
-          });
         } catch (error) {
           logger.warn(`[createDictionaryBatchJob:${jobType}] generation failed for "${term}" (${subject}): ${error.message}`);
           await prisma.ai_dictionary
@@ -154,15 +152,10 @@ const createDictionaryBatchJob = ({ jobType, fetchQuestionBatch, mappingSource }
             })
             .catch(() => {});
           failed++;
-          await prisma.ai_job.update({
-            where: { id: jobId },
-            data: { totalFailed: { increment: 1 }, lastRunAt: new Date() },
-          });
           continue;
         }
       } else {
         skipped++;
-        await prisma.ai_job.update({ where: { id: jobId }, data: { totalSkipped: { increment: 1 } } });
       }
 
       // Two concurrent lanes can occasionally discover the same brand-new
@@ -252,10 +245,23 @@ const createDictionaryBatchJob = ({ jobType, fetchQuestionBatch, mappingSource }
     // so per-question step text (extracting/generating "term") is intentionally
     // not surfaced during concurrent runs — currentBatchProcessed below is the
     // real-time signal admin polling relies on instead.
+    // ONE ai_job write per question (2026-11-23). Counters used to be
+    // incremented per TERM — ~15 writes per question, every lane queueing
+    // on the same remote row lock — which serialized the whole batch: 30
+    // lanes still did only ~3 questions/min with the service at 1% CPU.
     const results = await runWithConcurrency(questions, lanes, async (question) => {
       const result = await processQuestion(question, job.id, knownTermsBySubject);
       await prisma.ai_job
-        .update({ where: { id: job.id }, data: { currentBatchProcessed: { increment: 1 } } })
+        .update({
+          where: { id: job.id },
+          data: {
+            totalCreated: { increment: result.created },
+            totalSkipped: { increment: result.skipped },
+            totalFailed: { increment: result.failed },
+            currentBatchProcessed: { increment: 1 },
+            lastRunAt: new Date(),
+          },
+        })
         .catch(() => {});
       return result;
     });

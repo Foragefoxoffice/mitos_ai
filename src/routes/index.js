@@ -14,6 +14,7 @@ internal.use("/ai/test-series-dictionary", require("./testSeriesDictionaryRoutes
 internal.use("/ai/chat", require("./chatRoutes"));
 internal.use("/ai/sales", require("./salesRoutes"));
 internal.use("/ai/translation", require("./translationRoutes"));
+internal.use("/ai/pipeline", require("./pipelineRoutes"));
 
 router.use("/internal", internal);
 

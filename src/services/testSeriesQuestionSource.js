@@ -67,4 +67,12 @@ const fetchTestSeriesQuestionBatchForTranslation = async ({ afterId, limit }) =>
   return rows;
 };
 
-module.exports = { fetchTestSeriesQuestionBatch, fetchTestSeriesQuestionBatchForTranslation };
+// How many questions sit past a job's cursor — the "new questions waiting"
+// count the admin pipeline card shows. Read-only, same pool.
+const countQuestionsAfter = async (afterId) => {
+  await assertReadOnly();
+  const [rows] = await getPool().query("SELECT COUNT(*) AS n FROM testseriesquestionbank WHERE id > ?", [afterId || 0]);
+  return Number(rows[0].n);
+};
+
+module.exports = { fetchTestSeriesQuestionBatch, fetchTestSeriesQuestionBatchForTranslation, countQuestionsAfter };
